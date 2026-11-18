@@ -1,25 +1,20 @@
 from __future__ import annotations
-
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import StrEnum
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 D0 = Decimal("0")
 
-
 class Side(StrEnum):
     BUY = "buy"
     SELL = "sell"
-
 
 class DecisionAction(StrEnum):
     BUY = "buy"
     HOLD = "hold"
     SELL = "sell"
     AVOID = "avoid"
-
 
 class MarketPair(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -69,7 +64,7 @@ class MarketPair(BaseModel):
     @field_validator("observed_at", "source_observed_at", "pair_created_at")
     @classmethod
     def require_aware_datetimes(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.tzinfo is None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
             raise ValueError("market timestamps must include a timezone")
         return value
 
@@ -77,6 +72,8 @@ class MarketPair(BaseModel):
     def validate_identity(self) -> MarketPair:
         if not self.chain_id.strip() or not self.base_mint.strip():
             raise ValueError("chain_id and base_mint are required")
+        if self.source_observed_at is not None and self.source_observed_at > self.observed_at:
+            raise ValueError("source timestamp cannot be later than local receipt timestamp")
         return self
 
     @property
@@ -85,7 +82,6 @@ class MarketPair(BaseModel):
             return None
         seconds = Decimal(str((self.observed_at - self.pair_created_at).total_seconds()))
         return max(D0, seconds / Decimal("60"))
-
 
 class Signal(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -98,7 +94,6 @@ class Signal(BaseModel):
     stop_loss_pct: Decimal = Decimal("0.12")
     take_profit_pct: Decimal = Decimal("0.25")
 
-
 class Position(BaseModel):
     mint: str
     symbol: str
@@ -109,13 +104,26 @@ class Position(BaseModel):
     stop_price: Decimal = Field(gt=0)
     take_profit_price: Decimal = Field(gt=0)
 
+    @field_validator("quantity", "entry_price", "stop_price", "take_profit_price")
+    @classmethod
+    def positive_finite_amounts(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value <= 0:
+            raise ValueError("position amounts must be finite and positive")
+        return value
+
+    @field_validator("cost_basis_usd")
+    @classmethod
+    def finite_cost_basis(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value < 0:
+            raise ValueError("position cost basis must be finite and non-negative")
+        return value
+
     @field_validator("opened_at")
     @classmethod
     def opened_at_must_be_aware(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
+        if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("opened_at must include a timezone")
         return value
-
 
 class TradeRecord(BaseModel):
     mint: str
@@ -127,9 +135,23 @@ class TradeRecord(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     reason: str
 
+    @field_validator("quantity", "price")
+    @classmethod
+    def positive_finite_trade_amounts(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value <= 0:
+            raise ValueError("trade quantity and price must be finite and positive")
+        return value
+
+    @field_validator("fee")
+    @classmethod
+    def finite_nonnegative_fee(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value < 0:
+            raise ValueError("trade fee must be finite and non-negative")
+        return value
+
     @field_validator("timestamp")
     @classmethod
     def timestamp_must_be_aware(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
+        if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("trade timestamp must include a timezone")
         return value

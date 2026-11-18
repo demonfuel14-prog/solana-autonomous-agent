@@ -10,36 +10,42 @@
 - [x] SQLite decision and trade journal
 - [x] Live mode rejected; no wallet or signer code
 - [x] Unit tests, property-style tests, CI workflow
-- [ ] Clean install verified on Windows and Linux CI
-- [ ] Durable open-position and account-state recovery
+- [ ] Clean install independently verified on Windows and Linux CI
+- [x] Durable open-position and account-state recovery
 
-## Milestone 1 — Data integrity (required before calling this robust)
-- [ ] Add second independent market-data source and reconcile conflicting quotes
-- [ ] Retry budget, exponential backoff, jitter, circuit breaker, and rate-limit handling
-- [ ] Feed freshness and stale-price protection for all open positions
-- [ ] Broader market discovery than the latest token-profile feed
+## Milestone 1 — Data integrity
+- [x] Multiple DexScreener discovery feeds and pair-search discovery
+- [x] Retry budget, exponential backoff, jitter, circuit breaker, and rate-limit handling
+- [x] Local receipt freshness checks and fail-closed handling of stale position prices
+- [x] Independent GeckoTerminal candidate price cross-check (rate-limited)
+- [x] Broader discovery than the latest token-profile feed; coverage remains sampled
 - [ ] Token metadata, mint/freeze authorities, Token-2022 extensions, holder concentration
-- [ ] Persist observed quotes with timestamps and source provenance
-- [ ] Historical dataset capture and deterministic replay
+- [x] Persist observed quotes with timestamps and source provenance (provider receipt time)
+- [x] Historical market observation capture and deterministic replay input
 
 ## Milestone 2 — Execution realism
-- [ ] Jupiter read-only quote adapter
-- [ ] Route impact, price impact, transfer-fee, and failed-route modeling
-- [ ] Restart-safe positions, cash, and realized/unrealized P&L reconciliation
-- [ ] Fault injection for partial fills, missing quotes, duplicate events, and timeouts
+- [x] Jupiter Swap V2 read-only quote adapter (buy-side quote preview)
+- [x] Route labels and price impact are recorded; high-impact or unavailable quotes block entry
+- [ ] Sell-side route quotes, transfer-fee modeling, and complete route-level cost accounting
+- [ ] Failed/partial on-chain transaction and MEV simulation
+- [x] Restart-safe positions, cash, realized/unrealized marking, and account reconciliation
+- [x] Fault injection for quote failures and atomic journal checkpoint rollback
 
 ## Milestone 3 — Research and learning
-- [ ] Point-in-time feature store and labeled outcomes
-- [ ] Walk-forward and purged time-series validation
-- [ ] Compare baseline against candidate strategies after all costs
-- [ ] Promote only statistically supported out-of-sample improvements
+- [x] Point-in-time market observation store and forward-labelled replay samples
+- [x] Expanding-window walk-forward validation with label purging and final untouched holdout
+- [x] Compare candidate score thresholds with fixed baseline after modeled fees/slippage
+- [ ] Extended out-of-sample paper trial across multiple market regimes
+- [ ] Promotion only after statistically supported performance and risk review
 - [ ] Drift monitoring and automatic rollback
-- [ ] Do not let an LLM directly authorize orders; any AI proposal must pass deterministic risk gates
+- [x] Research output cannot modify strategy or bypass deterministic risk controls
 
 ## Milestone 4 — Dashboard and operations
-- [ ] Live health, data freshness, latency, rejected-signal, and error panels
-- [ ] Equity and drawdown charts, open-position detail, and trade explanations
-- [ ] Structured logs, metrics, backup, and recovery drills
+- [x] Read-only dashboard for account health, positions, decisions, trades, and equity history
+- [ ] Detailed provider latency, circuit state, stale-price, reject-rate, and error panels
+- [x] Equity history and ledger-backed cash/P&L snapshots
+- [ ] Automated database backups, restore command, and scheduled recovery drills
+- [x] Local-only dashboard binding and operational quick-start documentation
 
 ## Milestone 5 — Optional live execution (separate release, not enabled)
 - [ ] Independent security review and threat model
@@ -48,4 +54,4 @@
 - [ ] Testnet/devnet and tightly capped canary only after extended paper validation
 - [ ] Never auto-enable live mode from a config change
 
-A milestone is not complete merely because code exists. Each requires tests, documented evidence, and review of failure modes.
+A milestone is not complete merely because code exists. Each requires tests, documented evidence, and review of failure modes. Current status is a significantly expanded paper-trading and research system, not a proven profitable trader.

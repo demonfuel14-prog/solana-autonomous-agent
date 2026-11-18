@@ -1,14 +1,11 @@
 from __future__ import annotations
-
 import argparse
-from pathlib import Path
-
+import threading
 from .config import Settings
 from .dashboard import DashboardServer
 
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Serve the read-only local paper-trading dashboard")
+    parser = argparse.ArgumentParser(description="Serve the local read-only paper-trading dashboard")
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
     args = parser.parse_args()
@@ -21,7 +18,6 @@ def main() -> None:
     try:
         server.start()
         print(f"Dashboard: http://{host}:{port} (read-only; Ctrl+C to stop)", flush=True)
-        import threading
         threading.Event().wait()
     except KeyboardInterrupt:
         pass

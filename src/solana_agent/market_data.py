@@ -1,19 +1,14 @@
 from __future__ import annotations
-
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
-
 import httpx
-
 from .models import MarketPair
 from .resilience import ResilientHttp
 
-
 class MarketDataUnavailable(RuntimeError):
     pass
-
 
 class DexScreenerClient:
     BASE = "https://api.dexscreener.com"
@@ -29,14 +24,11 @@ class DexScreenerClient:
     def __init__(self, timeout: float = 12.0, client: httpx.Client | None = None,
                  max_workers: int = 4, max_tokens: int = 500) -> None:
         self.client = client or httpx.Client(timeout=timeout, headers={
-            "User-Agent": "solana-autonomous-agent/0.2",
-            "Accept": "application/json",
-        })
+            "User-Agent": "solana-autonomous-agent/0.2", "Accept": "application/json"})
         self._owns_client = client is None
         if not 1 <= max_workers <= 8 or not 1 <= max_tokens <= 500:
             raise ValueError("max_workers must be 1..8 and max_tokens 1..500")
-        self.max_workers = max_workers
-        self.max_tokens = max_tokens
+        self.max_workers, self.max_tokens = max_workers, max_tokens
         self.http = ResilientHttp(self.client, max_attempts=3)
 
     def close(self) -> None:
@@ -57,9 +49,7 @@ class DexScreenerClient:
             return []
         result: list[str] = []
         for item in payload:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("chainId", "")).lower() != "solana":
+            if not isinstance(item, dict) or str(item.get("chainId", "")).lower() != "solana":
                 continue
             address = str(item.get("tokenAddress", "")).strip()
             if address and address not in result:
@@ -67,49 +57,56 @@ class DexScreenerClient:
         return result
 
     def _fetch_token_batch(self, addresses: list[str]) -> list[Any]:
-        joined = ",".join(addresses)
-        payload = self.http.get_json(f"{self.BASE}/tokens/v1/solana/{joined}")
+        payload = self.http.get_json(f"{self.BASE}/tokens/v1/solana/{','.join(addresses)}")
         return payload if isinstance(payload, list) else []
 
     def trending_solana_pairs(self, limit: int = 100) -> list[MarketPair]:
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
-
-        # Fail loudly on a malformed primary feed; secondary feeds remain independent.
-        primary = self.http.get_json(f"{self.BASE}{self.DISCOVERY_PATHS[0]}")
-        if not isinstance(primary, list):
-            raise ValueError("unexpected token profile response")
-        feeds: list[Any] = [primary]
-        successful_feeds = 1
         first_error: Exception | None = None
+        successful_feeds = 0
+        feeds: list[Any] = []
+        try:
+            primary = self.http.get_json(f"{self.BASE}{self.DISCOVERY_PATHS[0]}")
+            if not isinstance(primary, list):
+                raise ValueError("unexpected token profile response")
+            feeds.append(primary)
+            successful_feeds += 1
+        except ValueError:
+            # A structurally malformed 200 response is not silently treated as empty.
+            raise
+        except Exception as exc:
+            first_error = exc
+            feeds.append([])
+
+        # Continue trying independent feeds even if the primary discovery source is down.
         for path in self.DISCOVERY_PATHS[1:]:
             try:
                 payload = self.http.get_json(f"{self.BASE}{path}")
-                successful_feeds += 1
                 feeds.append(payload)
+                successful_feeds += 1
             except Exception as exc:
                 if first_error is None:
                     first_error = exc
                 feeds.append([])
 
+        address_feeds = [self._addresses(feed) for feed in feeds]
         addresses: list[str] = []
-        for feed in feeds:
-            for address in self._addresses(feed):
-                if address not in addresses:
-                    addresses.append(address)
-                if len(addresses) >= self.max_tokens:
-                    break
+        max_depth = max((len(feed) for feed in address_feeds), default=0)
+        for index in range(max_depth):
+            for feed in address_feeds:
+                if index < len(feed) and feed[index] not in addresses:
+                    addresses.append(feed[index])
+                    if len(addresses) >= self.max_tokens:
+                        break
             if len(addresses) >= self.max_tokens:
                 break
 
-        # Pair search is complementary to token-profile discovery; all results are
-        # still chain-filtered before normalization.
         direct_pairs: list[Any] = []
         for term in self.SEARCH_TERMS:
             try:
                 search_payload = self.http.get_json(
-                    f"{self.BASE}/latest/dex/search", params={"q": term}
-                )
+                    f"{self.BASE}/latest/dex/search", params={"q": term})
                 if isinstance(search_payload, dict) and isinstance(search_payload.get("pairs"), list):
                     direct_pairs.extend(search_payload["pairs"])
             except Exception as exc:
@@ -121,7 +118,7 @@ class DexScreenerClient:
         if not addresses and not direct_pairs:
             return []
 
-        batches = [addresses[i:i + 30] for i in range(0, len(addresses), 30)]
+        batches = [addresses[index:index + 30] for index in range(0, len(addresses), 30)]
         raw_pairs: list[Any] = list(direct_pairs)
         batch_errors = 0
         if batches:
@@ -140,11 +137,8 @@ class DexScreenerClient:
         for raw in raw_pairs:
             if not isinstance(raw, dict) or str(raw.get("chainId", "")).lower() != "solana":
                 continue
-            base = raw.get("baseToken") or {}
-            quote = raw.get("quoteToken") or {}
-            tx = raw.get("txns") or {}
-            vol = raw.get("volume") or {}
-            liq = raw.get("liquidity") or {}
+            base, quote = raw.get("baseToken") or {}, raw.get("quoteToken") or {}
+            tx, vol, liq = raw.get("txns") or {}, raw.get("volume") or {}, raw.get("liquidity") or {}
             change = raw.get("priceChange") or {}
             m5 = tx.get("m5") or {}
             if not all(isinstance(value, dict) for value in (base, quote, tx, vol, liq, change, m5)):
@@ -156,33 +150,22 @@ class DexScreenerClient:
                 created_at = None
             try:
                 pair = MarketPair(
-                    chain_id="solana",
-                    pair_address=str(raw.get("pairAddress", "")),
-                    base_mint=str(base.get("address", "")),
-                    base_symbol=str(base.get("symbol", "UNKNOWN")),
+                    chain_id="solana", pair_address=str(raw.get("pairAddress", "")),
+                    base_mint=str(base.get("address", "")), base_symbol=str(base.get("symbol", "UNKNOWN")),
                     quote_symbol=str(quote.get("symbol", "UNKNOWN")),
-                    price_usd=self._dec(raw.get("priceUsd")),
-                    liquidity_usd=self._dec(liq.get("usd")),
-                    volume_5m_usd=self._dec(vol.get("m5")),
-                    volume_1h_usd=self._dec(vol.get("h1")),
-                    volume_24h_usd=self._dec(vol.get("h24")),
-                    buys_5m=int(m5.get("buys", 0) or 0),
+                    price_usd=self._dec(raw.get("priceUsd")), liquidity_usd=self._dec(liq.get("usd")),
+                    volume_5m_usd=self._dec(vol.get("m5")), volume_1h_usd=self._dec(vol.get("h1")),
+                    volume_24h_usd=self._dec(vol.get("h24")), buys_5m=int(m5.get("buys", 0) or 0),
                     sells_5m=int(m5.get("sells", 0) or 0),
                     price_change_5m_pct=self._dec(change.get("m5")),
                     price_change_1h_pct=self._dec(change.get("h1")),
-                    market_cap_usd=self._dec(raw.get("marketCap")),
-                    fdv_usd=self._dec(raw.get("fdv")),
-                    pair_created_at=created_at,
-                    observed_at=received_at,
-                    data_source="dexscreener",
-                )
+                    market_cap_usd=self._dec(raw.get("marketCap")), fdv_usd=self._dec(raw.get("fdv")),
+                    pair_created_at=created_at, observed_at=received_at, data_source="dexscreener")
                 if pair.pair_address and pair.base_mint and pair.price_usd > 0:
                     pairs.append(pair)
             except (ValueError, TypeError):
                 continue
 
-        # Preserve pair-level market data, but select the deepest pool per mint
-        # because the current broker maintains at most one position per mint.
         best: dict[str, MarketPair] = {}
         for pair in pairs:
             old = best.get(pair.base_mint)

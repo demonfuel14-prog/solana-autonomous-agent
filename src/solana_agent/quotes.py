@@ -87,11 +87,16 @@ class JupiterQuoteClient:
         try:
             in_amount = int(payload["inAmount"])
             out_amount = int(payload["outAmount"])
-            if "priceImpactPct" in payload:
-                impact = Decimal(str(payload["priceImpactPct"]))
-            elif "priceImpact" in payload:
-                # Swap V2 documents priceImpact as a fractional value, not percent.
-                impact = Decimal(str(payload["priceImpact"])) * Decimal("100")
+            if "priceImpact" in payload:
+                raw_impact = payload["priceImpact"]
+                if isinstance(raw_impact, dict):
+                    impact = Decimal(str(raw_impact["percent"]))
+                else:
+                    # Swap V2 priceImpact is expressed in percentage points.
+                    impact = Decimal(str(raw_impact))
+            elif "priceImpactPct" in payload:
+                # Backwards-compatible field is a decimal ratio, unlike V2 priceImpact.
+                impact = Decimal(str(payload["priceImpactPct"])) * Decimal("100")
             else:
                 raise ValueError("quote did not include price impact")
         except (KeyError, ValueError, TypeError, InvalidOperation) as exc:

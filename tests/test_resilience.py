@@ -1,0 +1,61 @@
+import httpx
+import pytest
+from solana_agent.resilience import CircuitBreaker, CircuitOpenError, ResilientHttp
+
+class SequenceClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+    def get(self, url, **kwargs):
+        self.calls += 1
+        value = self.responses.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+def response(status, payload, headers=None):
+    return httpx.Response(status, json=payload, headers=headers or {},
+                           request=httpx.Request("GET", "https://example.test"))
+
+def test_retries_rate_limit_then_returns_payload():
+    client = SequenceClient([response(429, {}, {"Retry-After": "0"}),
+                             response(200, {"ok": True})])
+    delays = []
+    http = ResilientHttp(client, max_attempts=2, sleeper=delays.append)
+    assert http.get_json("https://example.test") == {"ok": True}
+    assert client.calls == 2 and delays == [0.0]
+
+def test_retries_server_error_with_bounded_backoff():
+    client = SequenceClient([response(503, {}), response(200, [1])])
+    delays = []
+    http = ResilientHttp(client, max_attempts=2, sleeper=delays.append,
+                         random_value=lambda: 0.5)
+    assert http.get_json("https://example.test") == [1]
+    assert len(delays) == 1 and 0 < delays[0] <= 0.25
+
+def test_does_not_retry_client_error():
+    client = SequenceClient([response(400, {})])
+    http = ResilientHttp(client, max_attempts=5, sleeper=lambda _: None)
+    with pytest.raises(httpx.HTTPStatusError):
+        http.get_json("https://example.test")
+    assert client.calls == 1
+
+def test_transport_timeout_retries_then_fails_closed():
+    client = SequenceClient([httpx.TimeoutException("timeout"),
+                             httpx.TimeoutException("timeout")])
+    http = ResilientHttp(client, max_attempts=2, sleeper=lambda _: None)
+    with pytest.raises(httpx.TimeoutException):
+        http.get_json("https://example.test")
+    assert client.calls == 2
+
+def test_circuit_breaker_opens_and_requires_reset_window():
+    now = [10.0]
+    breaker = CircuitBreaker(failure_threshold=2, reset_seconds=5, clock=lambda: now[0])
+    breaker.failure()
+    breaker.failure()
+    with pytest.raises(CircuitOpenError):
+        breaker.before_request()
+    now[0] += 6
+    breaker.before_request()
+    breaker.success()
+    breaker.before_request()

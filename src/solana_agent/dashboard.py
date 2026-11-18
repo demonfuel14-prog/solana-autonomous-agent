@@ -22,6 +22,7 @@ h1{font-size:24px;margin:0}small,.muted{color:#98a5bd}.status{border:1px solid #
 section{margin-top:14px;overflow:auto}h2{font-size:16px;margin:0 0 12px}table{border-collapse:collapse;width:100%;font-size:13px}
 td,th{text-align:left;padding:9px;border-bottom:1px solid #26334b;white-space:nowrap}th{color:#98a5bd;font-weight:600}
 .positive{color:#8ce0ac}.negative{color:#ff9292}footer{margin:22px 0;color:#98a5bd;font-size:12px}
+canvas{width:100%;height:190px;display:block}
 </style></head><body>
 <header><div><h1>Solana Autonomous Agent</h1><small>Paper trading operations console</small></div><span class="status" id="status">Connecting…</span></header>
 <div class="grid">
@@ -32,6 +33,7 @@ td,th{text-align:left;padding:9px;border-bottom:1px solid #26334b;white-space:no
 <div class="card"><div class="k">Open positions</div><div class="v" id="positions-count">—</div></div>
 <div class="card"><div class="k">Unique mints observed</div><div class="v" id="mints">—</div></div>
 </div>
+<section><h2>Account equity history</h2><canvas id="equity-chart" width="1200" height="190"></canvas><small class="muted">Only snapshots with fresh marks are plotted.</small></section>
 <section><h2>Open positions</h2><table><thead><tr><th>Mint</th><th>Symbol</th><th>Quantity</th><th>Entry</th><th>Stop</th><th>Take profit</th></tr></thead><tbody id="positions"></tbody></table></section>
 <section><h2>Recent trades</h2><table><thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Quantity</th><th>Price</th><th>Fee</th><th>Reason</th></tr></thead><tbody id="trades"></tbody></table></section>
 <section><h2>Recent decisions</h2><table><thead><tr><th>Time</th><th>Symbol</th><th>Mint</th><th>Score</th><th>Action</th><th>Reasons</th></tr></thead><tbody id="decisions"></tbody></table></section>
@@ -39,6 +41,20 @@ td,th{text-align:left;padding:9px;border-bottom:1px solid #26334b;white-space:no
 <script>
 const fmt=v=>{const n=Number(v);return Number.isFinite(n)?n.toLocaleString(undefined,{style:'currency',currency:'USD'}):'Unavailable';};
 const cell=v=>{const e=document.createElement('td');e.textContent=String(v??'');return e;};
+function drawEquity(history){
+ const canvas=document.getElementById('equity-chart'),ctx=canvas.getContext('2d');
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ const rows=(history||[]).filter(x=>x.equity!==null&&Number.isFinite(Number(x.equity)));
+ if(rows.length<2){ctx.fillStyle='#98a5bd';ctx.fillText('Not enough fresh equity snapshots yet',20,35);return;}
+ const vals=rows.map(x=>Number(x.equity)),min=Math.min(...vals),max=Math.max(...vals);
+ const spread=Math.max(max-min,0.01),left=48,right=canvas.width-20,top=18,bottom=canvas.height-26;
+ ctx.strokeStyle='#26334b';ctx.lineWidth=1;
+ for(let i=0;i<4;i++){const y=top+(bottom-top)*i/3;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();}
+ ctx.fillStyle='#98a5bd';ctx.font='12px sans-serif';ctx.fillText(fmt(min),2,bottom);ctx.fillText(fmt(max),2,top+4);
+ ctx.strokeStyle='#8ce0ac';ctx.lineWidth=2;ctx.beginPath();
+ vals.forEach((v,i)=>{const x=left+(right-left)*i/(vals.length-1),y=bottom-(v-min)/spread*(bottom-top);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});
+ ctx.stroke();
+}
 async function refresh(){try{
  const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);
  const d=await r.json(),a=d.account_state||{};
@@ -48,7 +64,7 @@ async function refresh(){try{
  const pnl=document.getElementById('realized');pnl.textContent=fmt(a.realized_pnl);pnl.className='v '+(Number(a.realized_pnl||0)>=0?'positive':'negative');
  const daily=document.getElementById('daily');daily.textContent=fmt(a.daily_realized_pnl);daily.className='v '+(Number(a.daily_realized_pnl||0)>=0?'positive':'negative');
  const positions=a.positions||[];document.getElementById('positions-count').textContent=positions.length;
- document.getElementById('mints').textContent=d.market_data?.unique_mints??0;
+ document.getElementById('mints').textContent=d.market_data?.unique_mints??0;drawEquity(d.equity_history);
  const pb=document.getElementById('positions');pb.replaceChildren();
  for(const p of positions){const tr=document.createElement('tr');[p.mint,p.symbol,p.quantity,p.entry_price,p.stop_price,p.take_profit_price].forEach(v=>tr.append(cell(v)));pb.append(tr);}
  const tb=document.getElementById('trades');tb.replaceChildren();
