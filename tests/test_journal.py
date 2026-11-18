@@ -1,0 +1,13 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from solana_agent.journal import Journal
+from solana_agent.models import DecisionAction, Signal, Side, TradeRecord
+
+def test_journal_persists_decisions_and_trades(tmp_path):
+    j = Journal(tmp_path / "state.sqlite3")
+    j.record_decision(Signal(mint="mint", symbol="T", score=80, action=DecisionAction.BUY, reasons=("test",)))
+    j.record_trade(TradeRecord(mint="mint", symbol="T", side=Side.BUY, quantity=Decimal("1"),
+        price=Decimal("2"), fee=Decimal("0.01"), reason="test", timestamp=datetime.now(timezone.utc)))
+    assert j.db.execute("select count(*) from decisions").fetchone()[0] == 1
+    assert j.db.execute("select count(*) from trades").fetchone()[0] == 1
+    j.close()
