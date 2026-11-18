@@ -24,6 +24,7 @@ class CircuitBreaker:
         self.clock = clock
         self.failures = 0
         self.opened_at: float | None = None
+        self._half_open_probe = False
         self._lock = threading.Lock()
 
     def before_request(self) -> None:
@@ -32,16 +33,24 @@ class CircuitBreaker:
                 return
             if self.clock() - self.opened_at < self.reset_seconds:
                 raise CircuitOpenError("market-data circuit is open")
-            # Permit one half-open probe. A failed probe re-opens the circuit.
-            self.opened_at = None
+            if self._half_open_probe:
+                raise CircuitOpenError("market-data circuit half-open probe is in progress")
+            # Exactly one caller may probe the dependency after the reset window.
+            self._half_open_probe = True
 
     def success(self) -> None:
         with self._lock:
             self.failures = 0
             self.opened_at = None
+            self._half_open_probe = False
 
     def failure(self) -> None:
         with self._lock:
+            if self._half_open_probe:
+                self.failures = self.failure_threshold
+                self.opened_at = self.clock()
+                self._half_open_probe = False
+                return
             self.failures += 1
             if self.failures >= self.failure_threshold:
                 self.opened_at = self.clock()
@@ -109,16 +118,29 @@ class ResilientHttp:
                     )
                     if attempt + 1 >= self.max_attempts:
                         raise error
-                    delay = self._retry_after(response)
-                    if delay is None:
-                        ceiling = min(self.max_backoff_seconds,
-                                      self.base_backoff_seconds * (2 ** attempt))
-                        delay = ceiling * (0.5 + self.random_value() * 0.5)
+                    retry_after = self._retry_after(response)
+                    ceiling = min(self.max_backoff_seconds,
+                                  self.base_backoff_seconds * (2 ** attempt))
+                    delay = (
+                        min(retry_after, self.max_backoff_seconds)
+                        if retry_after is not None
+                        else ceiling * (0.5 + self.random_value() * 0.5)
+                    )
                     self.sleeper(delay)
                     last_error = error
                     continue
                 response.raise_for_status()
-                payload = response.json()
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    last_error = exc
+                    if attempt + 1 >= self.max_attempts:
+                        self.circuit.failure()
+                        raise
+                    ceiling = min(self.max_backoff_seconds,
+                                  self.base_backoff_seconds * (2 ** attempt))
+                    self.sleeper(ceiling * (0.5 + self.random_value() * 0.5))
+                    continue
                 self.circuit.success()
                 return payload
             except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as exc:

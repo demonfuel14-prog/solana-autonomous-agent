@@ -24,17 +24,17 @@ def test_jupiter_v2_quote_preview_is_read_only_and_normalized():
     assert "taker" not in params and "outputMint" in params
 
 def test_jupiter_rejects_high_price_impact_and_missing_impact():
-    high = QuoteClient({"inAmount":"100","outAmount":"200","priceImpact":{"percent":4},
+    high = QuoteClient({"inAmount":"1000000","outAmount":"200","priceImpact":{"percent":4},
                         "transaction":None})
     with pytest.raises(QuoteUnavailable):
         JupiterQuoteClient(client=high, sleeper=lambda _: None).preview_buy(
             "mint", Decimal("1"), Decimal("3"))
-    missing = QuoteClient({"inAmount":"100","outAmount":"200","transaction":None})
+    missing = QuoteClient({"inAmount":"1000000","outAmount":"200","transaction":None})
     with pytest.raises(QuoteUnavailable):
         JupiterQuoteClient(client=missing, sleeper=lambda _: None).preview_buy("mint", Decimal("1"))
 
 def test_jupiter_converts_legacy_price_impact_ratio():
-    client = QuoteClient({"inAmount":"100","outAmount":"200","priceImpactPct":"0.008",
+    client = QuoteClient({"inAmount":"1000000","outAmount":"200","priceImpactPct":"0.008",
                           "transaction":None})
     quote = JupiterQuoteClient(client=client, sleeper=lambda _: None).preview_buy(
         "mint", Decimal("1"))
@@ -56,3 +56,22 @@ def test_price_agreement_rejects_invalid_and_out_of_band_quotes():
     assert prices_agree(Decimal("1"), Decimal("1.05"), Decimal("8"))
     assert not prices_agree(Decimal("1"), Decimal("1.2"), Decimal("8"))
     assert not prices_agree(Decimal("0"), Decimal("1"), Decimal("8"))
+
+
+def test_jupiter_requires_null_transaction_and_matching_input_amount():
+    missing_transaction = QuoteClient({
+        "inAmount": "1000000", "outAmount": "200", "priceImpact": 0.2,
+    })
+    with pytest.raises(QuoteUnavailable, match="quote-only"):
+        JupiterQuoteClient(
+            client=missing_transaction, sleeper=lambda _: None
+        ).preview_buy("mint", Decimal("1"))
+
+    wrong_amount = QuoteClient({
+        "inAmount": "900000", "outAmount": "200",
+        "priceImpact": 0.2, "transaction": None,
+    })
+    with pytest.raises(QuoteUnavailable, match="input amount"):
+        JupiterQuoteClient(
+            client=wrong_amount, sleeper=lambda _: None
+        ).preview_buy("mint", Decimal("1"))

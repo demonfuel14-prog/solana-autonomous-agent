@@ -82,7 +82,11 @@ class JupiterQuoteClient:
             })
         except Exception as exc:
             raise QuoteUnavailable("Jupiter quote request failed") from exc
-        if not isinstance(payload, dict) or payload.get("transaction"):
+        if (
+            not isinstance(payload, dict)
+            or "transaction" not in payload
+            or payload["transaction"] is not None
+        ):
             raise QuoteUnavailable("unexpected quote-only response")
         try:
             in_amount = int(payload["inAmount"])
@@ -101,7 +105,9 @@ class JupiterQuoteClient:
                 raise ValueError("quote did not include price impact")
         except (KeyError, ValueError, TypeError, InvalidOperation) as exc:
             raise QuoteUnavailable("Jupiter returned an incomplete or invalid quote") from exc
-        if in_amount <= 0 or out_amount <= 0 or not impact.is_finite() or impact < 0:
+        if in_amount != amount:
+            raise QuoteUnavailable("Jupiter input amount does not match the requested notional")
+        if out_amount <= 0 or not impact.is_finite() or impact < 0:
             raise QuoteUnavailable("Jupiter quote failed numeric validation")
         if not max_price_impact_pct.is_finite() or impact > max_price_impact_pct:
             raise QuoteUnavailable(f"price impact {impact}% exceeds configured limit")

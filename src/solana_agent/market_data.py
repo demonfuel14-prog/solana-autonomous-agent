@@ -137,11 +137,16 @@ class DexScreenerClient:
         for raw in raw_pairs:
             if not isinstance(raw, dict) or str(raw.get("chainId", "")).lower() != "solana":
                 continue
-            base, quote = raw.get("baseToken") or {}, raw.get("quoteToken") or {}
-            tx, vol, liq = raw.get("txns") or {}, raw.get("volume") or {}, raw.get("liquidity") or {}
+            base = raw.get("baseToken") or {}
+            quote = raw.get("quoteToken") or {}
+            tx = raw.get("txns") or {}
+            vol = raw.get("volume") or {}
+            liq = raw.get("liquidity") or {}
             change = raw.get("priceChange") or {}
+            if not all(isinstance(value, dict) for value in (base, quote, tx, vol, liq, change)):
+                continue
             m5 = tx.get("m5") or {}
-            if not all(isinstance(value, dict) for value in (base, quote, tx, vol, liq, change, m5)):
+            if not isinstance(m5, dict):
                 continue
             created = raw.get("pairCreatedAt")
             try:
@@ -163,7 +168,7 @@ class DexScreenerClient:
                     pair_created_at=created_at, observed_at=received_at, data_source="dexscreener")
                 if pair.pair_address and pair.base_mint and pair.price_usd > 0:
                     pairs.append(pair)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 continue
 
         best: dict[str, MarketPair] = {}

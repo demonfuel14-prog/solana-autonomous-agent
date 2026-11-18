@@ -59,3 +59,43 @@ def test_circuit_breaker_opens_and_requires_reset_window():
     breaker.before_request()
     breaker.success()
     breaker.before_request()
+
+
+def test_retry_after_is_capped_by_retry_budget():
+    client = SequenceClient([
+        response(429, {}, {"Retry-After": "3600"}),
+        response(200, {"ok": True}),
+    ])
+    delays = []
+    http = ResilientHttp(
+        client, max_attempts=2, max_backoff_seconds=3, sleeper=delays.append
+    )
+    assert http.get_json("https://example.test") == {"ok": True}
+    assert delays == [3]
+
+
+def test_malformed_json_retries_before_failing():
+    invalid = httpx.Response(
+        200,
+        text="{not valid json",
+        request=httpx.Request("GET", "https://example.test"),
+    )
+    client = SequenceClient([invalid, response(200, {"recovered": True})])
+    delays = []
+    http = ResilientHttp(client, max_attempts=2, sleeper=delays.append)
+    assert http.get_json("https://example.test") == {"recovered": True}
+    assert client.calls == 2
+    assert len(delays) == 1
+
+
+def test_half_open_circuit_allows_only_one_probe():
+    now = [10.0]
+    breaker = CircuitBreaker(failure_threshold=1, reset_seconds=5, clock=lambda: now[0])
+    breaker.failure()
+    now[0] += 6
+    breaker.before_request()
+    with pytest.raises(CircuitOpenError):
+        breaker.before_request()
+    breaker.failure()
+    with pytest.raises(CircuitOpenError):
+        breaker.before_request()

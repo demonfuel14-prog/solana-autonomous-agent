@@ -111,3 +111,28 @@ def test_all_discovery_feeds_fail_closed():
 
     with pytest.raises((MarketDataUnavailable, httpx.HTTPStatusError)):
         DexScreenerClient(client=DownClient()).trending_solana_pairs()
+
+
+
+def test_malformed_nested_pair_fields_are_skipped_not_crashed():
+    malformed = [
+        {"chainId": "solana", "baseToken": "not-an-object"},
+        {"chainId": "solana", "baseToken": {}, "quoteToken": {}, "txns": "bad"},
+        {
+            "chainId": "solana",
+            "baseToken": {},
+            "quoteToken": {},
+            "txns": {"m5": "bad"},
+        },
+        {
+            "chainId": "solana",
+            "baseToken": {},
+            "quoteToken": {},
+            "txns": {"m5": {"buys": float("inf"), "sells": 0}},
+        },
+    ]
+    client = FakeClient(
+        primary=[{"chainId": "solana", "tokenAddress": "mint-abc"}],
+        pair_payload=malformed,
+    )
+    assert DexScreenerClient(client=client).trending_solana_pairs() == []
