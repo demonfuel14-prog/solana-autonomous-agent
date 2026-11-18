@@ -1,5 +1,6 @@
 import socket
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -42,9 +43,9 @@ def test_dashboard_serves_read_only_status_and_rejects_unknown_route(tmp_path):
             assert api.status_code == 200
             payload = api.json()
             assert payload["mode"] == "paper"
-            assert payload["account_state"]["cash"] == "100"
-            assert payload["account_state"]["equity"] == "100"
-            assert payload["account_state"]["starting_balance"] == "100"
+            assert Decimal(payload["account_state"]["cash"]) == Decimal("100")
+            assert Decimal(payload["account_state"]["equity"]) == Decimal("100")
+            assert Decimal(payload["account_state"]["starting_balance"]) == Decimal("100")
             assert "Total P&amp;L" in page.text
             assert payload["provider_health"][0]["provider"] == "dexscreener"
             assert payload["provider_health"][0]["retries"] == 1
