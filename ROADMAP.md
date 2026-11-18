@@ -10,7 +10,7 @@
 - [x] SQLite decision and trade journal
 - [x] Live mode rejected; no wallet or signer code
 - [x] Unit tests, property-style tests, CI workflow
-- [ ] Clean install independently verified on Windows and Linux CI
+- [x] Clean install and test suite verified in Windows and Linux CI (Python 3.11–3.13)
 - [x] Durable open-position and account-state recovery
 
 ## Milestone 1 — Data integrity
@@ -42,9 +42,11 @@
 
 ## Milestone 4 — Dashboard and operations
 - [x] Read-only dashboard for account health, positions, decisions, trades, and equity history
-- [ ] Detailed provider latency, circuit state, stale-price, reject-rate, and error panels
+- [x] Per-provider request, retry, success/failure, average-latency, last-error, and circuit-state dashboard panel
+- [ ] Stale-price and per-reason reject-rate panels
 - [x] Equity history and ledger-backed cash/P&L snapshots
-- [ ] Automated database backups, restore command, and scheduled recovery drills
+- [x] SQLite backup, integrity/schema verification, and guarded atomic restore commands
+- [ ] Scheduled recovery drills and automated account-ledger reconciliation of backup contents
 - [x] Local-only dashboard binding and operational quick-start documentation
 
 ## Milestone 5 — Optional live execution (separate release, not enabled)
