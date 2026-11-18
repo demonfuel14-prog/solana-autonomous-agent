@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +64,7 @@ class Journal:
     def _insert_trade(self, trade: TradeRecord) -> None:
         self.db.execute(
             "INSERT INTO trades(mint,symbol,side,quantity,price,fee,reason,timestamp) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
+            "VALUES(?,?,?,?,?,?,?,?)",
             (trade.mint, trade.symbol, trade.side.value, str(trade.quantity),
              str(trade.price), str(trade.fee), trade.reason, trade.timestamp.isoformat()),
         )
@@ -112,13 +111,12 @@ class Journal:
             )
 
     def record_observations(self, pairs: list[MarketPair]) -> None:
-        rows = []
-        for pair in pairs:
-            rows.append((
-                pair.base_mint, pair.pair_address, str(pair.price_usd),
-                str(pair.liquidity_usd), pair.data_source, pair.observed_at.isoformat(),
-                pair.model_dump_json(),
-            ))
+        rows = [
+            (pair.base_mint, pair.pair_address, str(pair.price_usd),
+             str(pair.liquidity_usd), pair.data_source, pair.observed_at.isoformat(),
+             pair.model_dump_json())
+            for pair in pairs
+        ]
         with self.db:
             self.db.executemany(
                 "INSERT INTO market_observations(mint,pair_address,price_usd,liquidity_usd,"
