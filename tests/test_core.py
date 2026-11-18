@@ -67,10 +67,9 @@ def test_invalid_market_numbers_rejected(field, value):
         pair(**{field: value})
 
 
-def test_naive_timestamp_fails_closed_for_age():
-    p = pair(pair_created_at=datetime.now())
-    assert p.age_minutes is None
-    assert "pair age unavailable or timestamp invalid" in MarketScorer(Settings()).evaluate(p).warnings
+def test_naive_timestamp_is_rejected_during_model_validation():
+    with pytest.raises(ValidationError, match="market timestamps must include a timezone"):
+        pair(pair_created_at=datetime.now())
 
 
 def test_risk_position_size_and_position_cap():
