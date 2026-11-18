@@ -24,6 +24,10 @@ def test_dashboard_serves_read_only_status_and_rejects_unknown_route(tmp_path):
     state["equity"] = "100"
     state["equity_marked_at"] = datetime.now(timezone.utc).isoformat()
     journal.save_account_state(state)
+    journal.record_provider_health({"dexscreener": {
+        "requests": 2, "attempts": 3, "successes": 2, "failures": 0,
+        "retries": 1, "average_latency_ms": 12.5, "circuit_state": "closed",
+    }})
     journal.close()
 
     server = DashboardServer(path, port=free_port())
@@ -40,6 +44,8 @@ def test_dashboard_serves_read_only_status_and_rejects_unknown_route(tmp_path):
             assert payload["mode"] == "paper"
             assert payload["account_state"]["cash"] == "100"
             assert payload["account_state"]["equity"] == "100"
+            assert payload["provider_health"][0]["provider"] == "dexscreener"
+            assert payload["provider_health"][0]["retries"] == 1
             assert client.get(base + "/bad").status_code == 404
     finally:
         server.close()

@@ -99,3 +99,35 @@ def test_half_open_circuit_allows_only_one_probe():
     breaker.failure()
     with pytest.raises(CircuitOpenError):
         breaker.before_request()
+
+
+def test_http_health_metrics_count_retries_and_expose_circuit_state():
+    client = SequenceClient([response(503, {}), response(200, {"ok": True})])
+    http = ResilientHttp(client, max_attempts=2, sleeper=lambda _: None)
+    assert http.get_json("https://example.test") == {"ok": True}
+    stats = http.stats_snapshot()
+    assert stats["requests"] == 1
+    assert stats["attempts"] == 2
+    assert stats["retries"] == 1
+    assert stats["successes"] == 1
+    assert stats["failures"] == 0
+    assert stats["circuit_state"] == "closed"
+    assert stats["average_latency_ms"] >= 0
+
+
+def test_http_health_metrics_record_final_failures_and_open_circuit():
+    client = SequenceClient([response(503, {})])
+    http = ResilientHttp(client, max_attempts=1,
+                         circuit=CircuitBreaker(failure_threshold=1),
+                         sleeper=lambda _: None)
+    with pytest.raises(httpx.HTTPStatusError):
+        http.get_json("https://example.test")
+    stats = http.stats_snapshot()
+    assert stats["requests"] == 1
+    assert stats["attempts"] == 1
+    assert stats["failures"] == 1
+    assert stats["last_error"] == "HTTPStatusError"
+    assert stats["circuit_state"] == "open"
+    with pytest.raises(CircuitOpenError):
+        http.get_json("https://example.test")
+    assert http.stats_snapshot()["circuit_rejections"] == 1

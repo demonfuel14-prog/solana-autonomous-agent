@@ -34,6 +34,7 @@ canvas{width:100%;height:190px;display:block}
 <div class="card"><div class="k">Unique mints observed</div><div class="v" id="mints">—</div></div>
 </div>
 <section><h2>Account equity history</h2><canvas id="equity-chart" width="1200" height="190"></canvas><small class="muted">Only snapshots with fresh marks are plotted.</small></section>
+<section><h2>Provider health</h2><table><thead><tr><th>Provider</th><th>Circuit</th><th>Requests</th><th>Success</th><th>Failures</th><th>Retries</th><th>Avg latency</th><th>Last error</th></tr></thead><tbody id="providers"></tbody></table><small class="muted">Counters are cumulative since each provider client started. A closed circuit means requests are currently permitted, not that the provider guarantees good data.</small></section>
 <section><h2>Open positions</h2><table><thead><tr><th>Mint</th><th>Symbol</th><th>Quantity</th><th>Entry</th><th>Stop</th><th>Take profit</th></tr></thead><tbody id="positions"></tbody></table></section>
 <section><h2>Recent trades</h2><table><thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Quantity</th><th>Price</th><th>Fee</th><th>Reason</th></tr></thead><tbody id="trades"></tbody></table></section>
 <section><h2>Recent decisions</h2><table><thead><tr><th>Time</th><th>Symbol</th><th>Mint</th><th>Score</th><th>Action</th><th>Reasons</th></tr></thead><tbody id="decisions"></tbody></table></section>
@@ -71,6 +72,11 @@ async function refresh(){try{
  for(const t of d.recent_trades||[]){const tr=document.createElement('tr');[t.timestamp,t.symbol,t.side,t.quantity,t.price,t.fee,t.reason].forEach(v=>tr.append(cell(v)));tb.append(tr);}
  const db=document.getElementById('decisions');db.replaceChildren();
  for(const x of d.recent_decisions||[]){const tr=document.createElement('tr');[x.created_at,x.symbol,x.mint,x.score,x.action,x.reasons].forEach(v=>tr.append(cell(v)));db.append(tr);}
+ const hp=document.getElementById('providers');hp.replaceChildren();
+ for(const p of d.provider_health||[]){const tr=document.createElement('tr');[
+   p.provider,p.circuit_state,p.requests,p.successes,p.failures,p.retries,
+   Number(p.average_latency_ms||0).toFixed(1)+' ms',p.last_error||'—'
+ ].forEach(v=>tr.append(cell(v)));hp.append(tr);}
  }catch(e){document.getElementById('status').textContent='Dashboard data unavailable · '+e.message;}}
 refresh();setInterval(refresh,5000);
 </script></body></html>"""

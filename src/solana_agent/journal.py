@@ -50,6 +50,9 @@ class Journal:
             equity TEXT, realized_pnl TEXT NOT NULL, daily_realized_pnl TEXT NOT NULL,
             open_positions INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS provider_health(
+            provider TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_decisions_mint ON decisions(mint);
         CREATE INDEX IF NOT EXISTS idx_trades_mint_time ON trades(mint,timestamp);
         CREATE INDEX IF NOT EXISTS idx_observations_mint_time ON market_observations(mint,observed_at);
@@ -139,6 +142,18 @@ class Journal:
                  len(state.get("positions", []))),
             )
 
+    def record_provider_health(self, snapshots: dict[str, dict[str, Any]]) -> None:
+        updated_at = datetime.now(timezone.utc).isoformat()
+        rows = [(name, json.dumps(snapshot, sort_keys=True, separators=(",", ":")),
+                 updated_at) for name, snapshot in snapshots.items()]
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO provider_health(provider,payload,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(provider) DO UPDATE SET payload=excluded.payload, "
+                "updated_at=excluded.updated_at",
+                rows,
+            )
+
     def observation_history(self, limit: int = 100000) -> list[dict[str, Any]]:
         if not 1 <= limit <= 500000:
             raise ValueError("history limit must be between 1 and 500000")
@@ -171,6 +186,9 @@ class Journal:
             "FROM account_snapshots ORDER BY id DESC LIMIT 200"
         ).fetchall()
         quote_count = self.db.execute("SELECT COUNT(*) FROM quote_observations").fetchone()[0]
+        provider_rows = self.db.execute(
+            "SELECT provider,payload,updated_at FROM provider_health ORDER BY provider"
+        ).fetchall()
         return {
             "mode": "paper", "account_state": state,
             "recent_trades": [
@@ -183,6 +201,10 @@ class Journal:
                 "observations": observation[0] if observation else 0,
                 "last_observation_at": observation[1] if observation else None,
                 "unique_mints": observation[2] if observation else 0, "quotes": quote_count},
+            "provider_health": [
+                {"provider": row[0], **json.loads(row[1]), "updated_at": row[2]}
+                for row in provider_rows
+            ],
             "equity_history": [
                 {"created_at": r[0], "cash": r[1], "equity": r[2],
                  "realized_pnl": r[3], "daily_realized_pnl": r[4],

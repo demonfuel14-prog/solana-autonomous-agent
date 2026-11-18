@@ -143,6 +143,18 @@ class TradingEngine:
         self.journal.save_account_state(state)
         self.journal.record_account_snapshot(state)
         equity = self.broker.equity(prices) if all_positions_fresh else None
+        provider_health: dict[str, dict[str, Any]] = {}
+        for name, provider in (
+            ("dexscreener", self.market),
+            ("jupiter", self.quote_client),
+            ("geckoterminal", self.verifier),
+        ):
+            transport = getattr(provider, "http", None)
+            snapshot = getattr(transport, "stats_snapshot", None)
+            if callable(snapshot):
+                provider_health[name] = snapshot()
+        if provider_health:
+            self.journal.record_provider_health(provider_health)
         return {
             "mode": "paper", "markets_seen": len(pairs), "fresh_markets": len(fresh_pairs),
             "stale_markets": len(pairs) - len(fresh_pairs), "entries": entries, "exits": exits,
@@ -152,4 +164,5 @@ class TradingEngine:
             "daily_realized_pnl": str(self.broker.daily_realized_pnl),
             "equity": str(equity) if equity is not None else None,
             "equity_status": "fresh" if all_positions_fresh else "stale_or_unavailable",
+            "provider_health": provider_health,
         }

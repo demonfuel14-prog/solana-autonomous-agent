@@ -6,17 +6,23 @@ Independent Solana market research and **paper trading only**. This repository i
 
 ## Windows quick start
 
+From the repository folder, double-click `setup_windows.bat` once. It creates a Python 3.11 virtual environment, installs the project and development tools, creates `.env` from the example when needed, and runs the test suite.
+
+Then double-click `start_paper_trader.bat`. This starts the paper-trading scan loop and the read-only dashboard in the same process. Open http://127.0.0.1:8765 in your browser. Keep the terminal window open; press Ctrl+C to stop the trader cleanly.
+
+Equivalent PowerShell commands:
+
     py -3.11 -m venv .venv
     .\.venv\Scripts\Activate.ps1
     python -m pip install --upgrade pip
-    pip install -e ".[dev]"
+    python -m pip install -e ".[dev]"
     Copy-Item .env.example .env
     pytest -q
     solana-agent --dashboard
 
-The default paper balance is $100. SQLite state is stored in data/agent.sqlite3. Open the dashboard at http://127.0.0.1:8765. Stop the agent with Ctrl+C.
+The default paper balance is $100, the default position cap is 5% of starting balance per trade, and the default maximum is five open positions. SQLite state is stored in `data/agent.sqlite3`.
 
-Run one scan with solana-agent --once. To run only the dashboard after starting the agent at least once, use solana-agent-dashboard.
+Run one scan with `solana-agent --once`. To serve only the dashboard in a separate terminal, use `solana-agent-dashboard` while the trader process is running.
 
 ## What's implemented
 
@@ -51,9 +57,26 @@ Run one scan with solana-agent --once. To run only the dashboard after starting 
 - This is not a trained neural network or an autonomous model promotion system. Automated deployment, drift rollback, and statistically robust multi-regime qualification remain future gates.
 
 ### 6. Dashboard and operations
-- Read-only local dashboard for cash, equity (only with fresh marks), realized/daily P&L, positions, account equity history, trades, and scored decisions.
+- Read-only local dashboard for cash, equity (only with fresh marks), realized/daily P&L, positions, account equity history, trades, scored decisions, and per-provider request/retry/latency/circuit telemetry.
 - Dashboard binds to loopback only by default and rejects public-interface binding.
 - CI checks Python 3.11–3.13, lint, compile, automated tests, and coverage reporting.
+
+## Database backups
+
+Create a consistent SQLite backup while the trader is running:
+
+    solana-agent-backup create
+    solana-agent-backup create --output backups/before-settings-change.sqlite3
+
+Verify a backup before relying on it:
+
+    solana-agent-backup verify backups/agent-YYYYMMDD-HHMMSS.sqlite3
+
+To restore, first stop the trader and every other process using the database. Then run:
+
+    solana-agent-backup restore backups/agent-YYYYMMDD-HHMMSS.sqlite3 --confirm-agent-stopped --replace
+
+Restore replaces the configured database file. Keep a separate copy of the current database before replacing it. The restore command requires explicit stopped-process confirmation and refuses to overwrite unless `--replace` is supplied.
 
 ## Research command
 
@@ -75,7 +98,7 @@ The test suite includes 1,500 parametrized validation cases and 10,000 determini
 
 - No exhaustive Solana-wide index, wallet/holder concentration analysis, mint/freeze authority checks, or full Token-2022 extension inspection.
 - No exact provider-origin timestamp on DexScreener prices; only response receipt time is available.
-- Jupiter quote validation is currently buy-side only; sell route simulation and on-chain execution outcomes are not reproduced.
+- Jupiter quote validation is currently buy-side only. Sell exits use fresh market marks with configured conservative fee/slippage assumptions; they are not validated with a second sell-side route quote. Token-2022 transfer fees, live transaction failures, MEV, and partial on-chain fills are not reproduced.
 - Research is threshold-selection over recorded market outcomes, not a validated predictive AI model. Promotion requires longer forward paper trials, regime testing, and review.
 - No live execution or key handling exists in this repository. Any future live-trading release must be a separately reviewed, explicitly enabled project milestone.
 
