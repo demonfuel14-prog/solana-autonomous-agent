@@ -1,62 +1,179 @@
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from typing import Any
 import httpx
 from .models import MarketPair
+from .resilience import ResilientHttp
+
+class MarketDataUnavailable(RuntimeError):
+    pass
 
 class DexScreenerClient:
     BASE = "https://api.dexscreener.com"
-    def __init__(self, timeout: float = 12.0, client: httpx.Client | None = None):
-        self.client = client or httpx.Client(timeout=timeout, headers={"User-Agent": "solana-autonomous-agent/0.1"})
+    DISCOVERY_PATHS = (
+        "/token-profiles/latest/v1",
+        "/token-profiles/recent-updates/v1",
+        "/token-boosts/latest/v1",
+        "/token-boosts/top/v1",
+        "/community-takeovers/latest/v1",
+    )
+    SEARCH_TERMS = ("SOL", "USDC", "USDT")
+
+    def __init__(self, timeout: float = 12.0, client: httpx.Client | None = None,
+                 max_workers: int = 4, max_tokens: int = 500) -> None:
+        self.client = client or httpx.Client(timeout=timeout, headers={
+            "User-Agent": "solana-autonomous-agent/0.2", "Accept": "application/json"})
         self._owns_client = client is None
+        if not 1 <= max_workers <= 8 or not 1 <= max_tokens <= 500:
+            raise ValueError("max_workers must be 1..8 and max_tokens 1..500")
+        self.max_workers, self.max_tokens = max_workers, max_tokens
+        self.http = ResilientHttp(self.client, max_attempts=3)
 
     def close(self) -> None:
-        if self._owns_client: self.client.close()
+        if self._owns_client:
+            self.client.close()
 
     @staticmethod
     def _dec(value: object, default: str = "0") -> Decimal:
         try:
             result = Decimal(str(value))
             return result if result.is_finite() else Decimal(default)
-        except (InvalidOperation, ValueError, TypeError): return Decimal(default)
+        except (InvalidOperation, ValueError, TypeError):
+            return Decimal(default)
+
+    @staticmethod
+    def _addresses(payload: Any) -> list[str]:
+        if not isinstance(payload, list):
+            return []
+        result: list[str] = []
+        for item in payload:
+            if not isinstance(item, dict) or str(item.get("chainId", "")).lower() != "solana":
+                continue
+            address = str(item.get("tokenAddress", "")).strip()
+            if address and address not in result:
+                result.append(address)
+        return result
+
+    def _fetch_token_batch(self, addresses: list[str]) -> list[Any]:
+        payload = self.http.get_json(f"{self.BASE}/tokens/v1/solana/{','.join(addresses)}")
+        return payload if isinstance(payload, list) else []
 
     def trending_solana_pairs(self, limit: int = 100) -> list[MarketPair]:
-        if not 1 <= limit <= 500: raise ValueError("limit must be between 1 and 500")
-        response = self.client.get(f"{self.BASE}/token-profiles/latest/v1")
-        response.raise_for_status()
-        profiles = response.json()
-        if not isinstance(profiles, list): raise ValueError("unexpected token profile response")
-        seen: set[str] = set(); pairs: list[MarketPair] = []
-        for item in profiles:
-            if not isinstance(item, dict) or str(item.get("chainId", "")).lower() != "solana": continue
-            address = str(item.get("tokenAddress", "")).strip()
-            if not address or address in seen: continue
-            seen.add(address)
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        first_error: Exception | None = None
+        successful_feeds = 0
+        feeds: list[Any] = []
+        try:
+            primary = self.http.get_json(f"{self.BASE}{self.DISCOVERY_PATHS[0]}")
+            if not isinstance(primary, list):
+                raise ValueError("unexpected token profile response")
+            feeds.append(primary)
+            successful_feeds += 1
+        except ValueError:
+            # A structurally malformed 200 response is not silently treated as empty.
+            raise
+        except Exception as exc:
+            first_error = exc
+            feeds.append([])
+
+        # Continue trying independent feeds even if the primary discovery source is down.
+        for path in self.DISCOVERY_PATHS[1:]:
             try:
-                detail = self.client.get(f"{self.BASE}/token-pairs/v1/solana/{address}")
-                detail.raise_for_status(); payload = detail.json()
-            except (httpx.HTTPError, ValueError): continue
-            if not isinstance(payload, list): continue
-            for raw in payload:
-                if not isinstance(raw, dict): continue
-                base = raw.get("baseToken") or {}; tx = raw.get("txns") or {}; vol = raw.get("volume") or {}
-                liq = raw.get("liquidity") or {}; change = raw.get("priceChange") or {}; m5 = tx.get("m5") or {}
-                created = raw.get("pairCreatedAt")
-                try: created_at = datetime.fromtimestamp(float(created) / 1000, tz=timezone.utc) if created else None
-                except (ValueError, TypeError, OverflowError): created_at = None
-                try:
-                    pairs.append(MarketPair(chain_id="solana", pair_address=str(raw.get("pairAddress", "")),
-                        base_mint=str(base.get("address", address)), base_symbol=str(base.get("symbol", "UNKNOWN")),
-                        price_usd=self._dec(raw.get("priceUsd")), liquidity_usd=self._dec(liq.get("usd")),
-                        volume_5m_usd=self._dec(vol.get("m5")), volume_1h_usd=self._dec(vol.get("h1")),
-                        volume_24h_usd=self._dec(vol.get("h24")), buys_5m=int(m5.get("buys", 0) or 0),
-                        sells_5m=int(m5.get("sells", 0) or 0), price_change_5m_pct=self._dec(change.get("m5")),
-                        price_change_1h_pct=self._dec(change.get("h1")), market_cap_usd=self._dec(raw.get("marketCap")),
-                        fdv_usd=self._dec(raw.get("fdv")), pair_created_at=created_at))
-                except (ValueError, TypeError): continue
-            if len(pairs) >= limit: break
+                payload = self.http.get_json(f"{self.BASE}{path}")
+                feeds.append(payload)
+                successful_feeds += 1
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+                feeds.append([])
+
+        address_feeds = [self._addresses(feed) for feed in feeds]
+        addresses: list[str] = []
+        max_depth = max((len(feed) for feed in address_feeds), default=0)
+        for index in range(max_depth):
+            for feed in address_feeds:
+                if index < len(feed) and feed[index] not in addresses:
+                    addresses.append(feed[index])
+                    if len(addresses) >= self.max_tokens:
+                        break
+            if len(addresses) >= self.max_tokens:
+                break
+
+        direct_pairs: list[Any] = []
+        for term in self.SEARCH_TERMS:
+            try:
+                search_payload = self.http.get_json(
+                    f"{self.BASE}/latest/dex/search", params={"q": term})
+                if isinstance(search_payload, dict) and isinstance(search_payload.get("pairs"), list):
+                    direct_pairs.extend(search_payload["pairs"])
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+
+        if successful_feeds == 0 and not direct_pairs:
+            raise MarketDataUnavailable("all DexScreener discovery feeds failed") from first_error
+        if not addresses and not direct_pairs:
+            return []
+
+        batches = [addresses[index:index + 30] for index in range(0, len(addresses), 30)]
+        raw_pairs: list[Any] = list(direct_pairs)
+        batch_errors = 0
+        if batches:
+            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(batches))) as pool:
+                futures = [pool.submit(self._fetch_token_batch, batch) for batch in batches]
+                for future in as_completed(futures):
+                    try:
+                        raw_pairs.extend(future.result())
+                    except Exception:
+                        batch_errors += 1
+        if not raw_pairs and batches and batch_errors == len(batches) and not direct_pairs:
+            raise MarketDataUnavailable("all pair-detail batches failed") from first_error
+
+        received_at = datetime.now(timezone.utc)
+        pairs: list[MarketPair] = []
+        for raw in raw_pairs:
+            if not isinstance(raw, dict) or str(raw.get("chainId", "")).lower() != "solana":
+                continue
+            base = raw.get("baseToken") or {}
+            quote = raw.get("quoteToken") or {}
+            tx = raw.get("txns") or {}
+            vol = raw.get("volume") or {}
+            liq = raw.get("liquidity") or {}
+            change = raw.get("priceChange") or {}
+            if not all(isinstance(value, dict) for value in (base, quote, tx, vol, liq, change)):
+                continue
+            m5 = tx.get("m5") or {}
+            if not isinstance(m5, dict):
+                continue
+            created = raw.get("pairCreatedAt")
+            try:
+                created_at = datetime.fromtimestamp(float(created) / 1000, tz=timezone.utc) if created else None
+            except (ValueError, TypeError, OverflowError, OSError):
+                created_at = None
+            try:
+                pair = MarketPair(
+                    chain_id="solana", pair_address=str(raw.get("pairAddress", "")),
+                    base_mint=str(base.get("address", "")), base_symbol=str(base.get("symbol", "UNKNOWN")),
+                    quote_symbol=str(quote.get("symbol", "UNKNOWN")),
+                    price_usd=self._dec(raw.get("priceUsd")), liquidity_usd=self._dec(liq.get("usd")),
+                    volume_5m_usd=self._dec(vol.get("m5")), volume_1h_usd=self._dec(vol.get("h1")),
+                    volume_24h_usd=self._dec(vol.get("h24")), buys_5m=int(m5.get("buys", 0) or 0),
+                    sells_5m=int(m5.get("sells", 0) or 0),
+                    price_change_5m_pct=self._dec(change.get("m5")),
+                    price_change_1h_pct=self._dec(change.get("h1")),
+                    market_cap_usd=self._dec(raw.get("marketCap")), fdv_usd=self._dec(raw.get("fdv")),
+                    pair_created_at=created_at, observed_at=received_at, data_source="dexscreener")
+                if pair.pair_address and pair.base_mint and pair.price_usd > 0:
+                    pairs.append(pair)
+            except (ValueError, TypeError, OverflowError):
+                continue
+
         best: dict[str, MarketPair] = {}
         for pair in pairs:
             old = best.get(pair.base_mint)
-            if old is None or pair.liquidity_usd > old.liquidity_usd: best[pair.base_mint] = pair
-        return sorted(best.values(), key=lambda p: p.liquidity_usd, reverse=True)[:limit]
+            if old is None or pair.liquidity_usd > old.liquidity_usd:
+                best[pair.base_mint] = pair
+        return sorted(best.values(), key=lambda pair: pair.liquidity_usd, reverse=True)[:limit]
