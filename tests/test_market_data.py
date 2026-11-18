@@ -128,7 +128,7 @@ def test_malformed_nested_pair_fields_are_skipped_not_crashed():
             "chainId": "solana",
             "baseToken": {},
             "quoteToken": {},
-            "txns": {"m5": {"buys": float("inf"), "sells": 0}},
+            "txns": {"m5": {"buys": "Infinity", "sells": 0}},
         },
     ]
     client = FakeClient(

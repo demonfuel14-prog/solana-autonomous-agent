@@ -150,7 +150,7 @@ class GeckoTerminalVerifier:
 
     def price_usd(self, mint: str) -> Decimal:
         with self._lock:
-            delay = 6.0 - (self._clock() - self._last_request)
+            delay = 7.0 - (self._clock() - self._last_request)
             if delay > 0:
                 self._sleeper(delay)
             self._last_request = self._clock()
