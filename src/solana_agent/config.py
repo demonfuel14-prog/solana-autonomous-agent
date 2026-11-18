@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     discovery_workers: int = 4
     max_price_impact_pct: Decimal = Decimal("3")
     require_jupiter_quote: bool = True
-    enable_gecko_verification: bool = False
+    enable_gecko_verification: bool = True
     max_secondary_price_deviation_pct: Decimal = Decimal("8")
     jupiter_api_key: str | None = None
     dashboard_host: str = "127.0.0.1"
@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     def paper_only(cls, value: str) -> str:
         if value != "paper":
             raise ValueError("only paper mode is supported; live execution is intentionally disabled")
+        return value
+
+    @field_validator("dashboard_host")
+    @classmethod
+    def loopback_dashboard_only(cls, value: str) -> str:
+        if value not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("dashboard_host must be a loopback address")
         return value
 
     @model_validator(mode="after")

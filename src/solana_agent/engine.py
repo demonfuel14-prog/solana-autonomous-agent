@@ -46,7 +46,6 @@ class TradingEngine:
         try:
             self.journal.record_trade_and_state(trade, state)
         except Exception:
-            # Restore the last committed ledger snapshot before allowing another scan.
             committed = self.journal.load_account_state()
             if committed is not None:
                 self.broker.restore_state(committed)
@@ -70,7 +69,8 @@ class TradingEngine:
             reason = self.risk.exit_reason(position, price)
             if reason:
                 trade = self.broker.sell(mint, price, reason)
-                self._commit_trade(trade, prices, not stale_positions, now)
+                all_fresh = all(other_mint in prices for other_mint in self.broker.positions)
+                self._commit_trade(trade, prices, all_fresh, now)
                 exits.append(mint)
                 exited_mints.add(mint)
 
@@ -85,6 +85,7 @@ class TradingEngine:
 
         entries: list[str] = []
         rejected_quotes: list[dict[str, str]] = []
+        independent_check_used = False
         for _, pair, signal in sorted(candidates, key=lambda item: item[0], reverse=True):
             allowed, reason, size = self.risk.can_enter(
                 signal, pair, self.broker.cash, len(self.broker.positions),
@@ -104,6 +105,7 @@ class TradingEngine:
                     quote = self.quote_client.preview_buy(
                         pair.base_mint, size, self.settings.max_price_impact_pct
                     )
+                    self.journal.record_quote(pair.base_mint, quote)
                 except (QuoteUnavailable, ValueError) as exc:
                     rejected_quotes.append({"mint": pair.base_mint, "reason": str(exc)})
                     continue
@@ -114,6 +116,11 @@ class TradingEngine:
                 )
 
             if self.settings.enable_gecko_verification:
+                if independent_check_used:
+                    rejected_quotes.append({"mint": pair.base_mint,
+                                            "reason": "one secondary verification budget per scan"})
+                    continue
+                independent_check_used = True
                 if self.verifier is None:
                     rejected_quotes.append({"mint": pair.base_mint,
                                             "reason": "independent verifier unavailable"})
@@ -136,8 +143,12 @@ class TradingEngine:
                 pair.base_mint, pair.base_symbol, pair.price_usd, size,
                 f"{reason}; {quote_reason}", extra_slippage_rate=extra_slippage,
             )
-            self._commit_trade(trade, prices, not stale_positions, now)
+            self._commit_trade(trade, prices,
+                               all(mint in prices for mint in self.broker.positions), now)
             entries.append(pair.base_mint)
+            # The free quote API is rate-limited. One confirmed entry per scan keeps
+            # request cadence predictable and avoids bursts of duplicate exposure.
+            break
 
         all_positions_fresh = all(mint in prices for mint in self.broker.positions)
         state = self.broker.export_state()

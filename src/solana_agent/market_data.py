@@ -24,6 +24,7 @@ class DexScreenerClient:
         "/token-boosts/top/v1",
         "/community-takeovers/latest/v1",
     )
+    SEARCH_TERMS = ("SOL", "USDC", "USDT")
 
     def __init__(self, timeout: float = 12.0, client: httpx.Client | None = None,
                  max_workers: int = 4, max_tokens: int = 500) -> None:
@@ -74,24 +75,22 @@ class DexScreenerClient:
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
 
-        # Fetch all discovery feeds independently; one provider sub-feed failing
-        # must not hide candidates returned by the other feeds.
-        feeds: list[Any] = []
-        successful_feeds = 0
+        # Fail loudly on a malformed primary feed; secondary feeds remain independent.
+        primary = self.http.get_json(f"{self.BASE}{self.DISCOVERY_PATHS[0]}")
+        if not isinstance(primary, list):
+            raise ValueError("unexpected token profile response")
+        feeds: list[Any] = [primary]
+        successful_feeds = 1
         first_error: Exception | None = None
-        for path in self.DISCOVERY_PATHS:
+        for path in self.DISCOVERY_PATHS[1:]:
             try:
                 payload = self.http.get_json(f"{self.BASE}{path}")
-                if path == self.DISCOVERY_PATHS[0] and not isinstance(payload, list):
-                    raise ValueError("unexpected token profile response")
                 successful_feeds += 1
                 feeds.append(payload)
             except Exception as exc:
                 if first_error is None:
                     first_error = exc
                 feeds.append([])
-        if successful_feeds == 0:
-            raise MarketDataUnavailable("all DexScreener discovery feeds failed") from first_error
 
         addresses: list[str] = []
         for feed in feeds:
@@ -102,21 +101,39 @@ class DexScreenerClient:
                     break
             if len(addresses) >= self.max_tokens:
                 break
-        if not addresses:
+
+        # Pair search is complementary to token-profile discovery; all results are
+        # still chain-filtered before normalization.
+        direct_pairs: list[Any] = []
+        for term in self.SEARCH_TERMS:
+            try:
+                search_payload = self.http.get_json(
+                    f"{self.BASE}/latest/dex/search", params={"q": term}
+                )
+                if isinstance(search_payload, dict) and isinstance(search_payload.get("pairs"), list):
+                    direct_pairs.extend(search_payload["pairs"])
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+
+        if successful_feeds == 0 and not direct_pairs:
+            raise MarketDataUnavailable("all DexScreener discovery feeds failed") from first_error
+        if not addresses and not direct_pairs:
             return []
 
         batches = [addresses[i:i + 30] for i in range(0, len(addresses), 30)]
-        raw_pairs: list[Any] = []
+        raw_pairs: list[Any] = list(direct_pairs)
         batch_errors = 0
-        with ThreadPoolExecutor(max_workers=min(self.max_workers, len(batches))) as pool:
-            futures = [pool.submit(self._fetch_token_batch, batch) for batch in batches]
-            for future in as_completed(futures):
-                try:
-                    raw_pairs.extend(future.result())
-                except Exception:
-                    batch_errors += 1
-        if not raw_pairs and batch_errors == len(batches):
-            raise MarketDataUnavailable("all pair-detail batches failed")
+        if batches:
+            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(batches))) as pool:
+                futures = [pool.submit(self._fetch_token_batch, batch) for batch in batches]
+                for future in as_completed(futures):
+                    try:
+                        raw_pairs.extend(future.result())
+                    except Exception:
+                        batch_errors += 1
+        if not raw_pairs and batches and batch_errors == len(batches) and not direct_pairs:
+            raise MarketDataUnavailable("all pair-detail batches failed") from first_error
 
         received_at = datetime.now(timezone.utc)
         pairs: list[MarketPair] = []
@@ -124,14 +141,13 @@ class DexScreenerClient:
             if not isinstance(raw, dict) or str(raw.get("chainId", "")).lower() != "solana":
                 continue
             base = raw.get("baseToken") or {}
-            if not isinstance(base, dict):
-                continue
+            quote = raw.get("quoteToken") or {}
             tx = raw.get("txns") or {}
             vol = raw.get("volume") or {}
             liq = raw.get("liquidity") or {}
             change = raw.get("priceChange") or {}
             m5 = tx.get("m5") or {}
-            if not all(isinstance(value, dict) for value in (tx, vol, liq, change, m5)):
+            if not all(isinstance(value, dict) for value in (base, quote, tx, vol, liq, change, m5)):
                 continue
             created = raw.get("pairCreatedAt")
             try:
@@ -144,7 +160,7 @@ class DexScreenerClient:
                     pair_address=str(raw.get("pairAddress", "")),
                     base_mint=str(base.get("address", "")),
                     base_symbol=str(base.get("symbol", "UNKNOWN")),
-                    quote_symbol=str((raw.get("quoteToken") or {}).get("symbol", "UNKNOWN")),
+                    quote_symbol=str(quote.get("symbol", "UNKNOWN")),
                     price_usd=self._dec(raw.get("priceUsd")),
                     liquidity_usd=self._dec(liq.get("usd")),
                     volume_5m_usd=self._dec(vol.get("m5")),
@@ -165,11 +181,11 @@ class DexScreenerClient:
             except (ValueError, TypeError):
                 continue
 
-        # Preserve pair-level liquidity information internally, but choose the
-        # deepest observed pair per mint for this single-position-per-mint engine.
+        # Preserve pair-level market data, but select the deepest pool per mint
+        # because the current broker maintains at most one position per mint.
         best: dict[str, MarketPair] = {}
         for pair in pairs:
             old = best.get(pair.base_mint)
             if old is None or pair.liquidity_usd > old.liquidity_usd:
                 best[pair.base_mint] = pair
-        return sorted(best.values(), key=lambda p: p.liquidity_usd, reverse=True)[:limit]
+        return sorted(best.values(), key=lambda pair: pair.liquidity_usd, reverse=True)[:limit]

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import MarketPair, Signal, TradeRecord
+from .quotes import QuotePreview
 
 
 class Journal:
@@ -42,10 +43,18 @@ class Journal:
             score INTEGER, source TEXT NOT NULL, observed_at TEXT NOT NULL,
             payload TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS quote_observations(
+            id INTEGER PRIMARY KEY, mint TEXT NOT NULL, provider TEXT NOT NULL,
+            input_amount TEXT NOT NULL, output_amount TEXT NOT NULL,
+            price_impact_pct TEXT NOT NULL, route_labels TEXT NOT NULL,
+            observed_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_decisions_mint ON decisions(mint);
         CREATE INDEX IF NOT EXISTS idx_trades_mint_time ON trades(mint,timestamp);
         CREATE INDEX IF NOT EXISTS idx_observations_mint_time
             ON market_observations(mint,observed_at);
+        CREATE INDEX IF NOT EXISTS idx_quotes_mint_time
+            ON quote_observations(mint,observed_at);
         """)
         self.db.commit()
 
@@ -98,7 +107,6 @@ class Journal:
         return value
 
     def record_trade_and_state(self, trade: TradeRecord, state: dict[str, Any]) -> None:
-        """Commit ledger event and matching broker snapshot in one SQLite transaction."""
         payload = json.dumps(state, sort_keys=True, separators=(",", ":"))
         now = datetime.now(timezone.utc).isoformat()
         with self.db:
@@ -108,6 +116,16 @@ class Journal:
                 "ON CONFLICT(id) DO UPDATE SET version=excluded.version, "
                 "payload=excluded.payload, updated_at=excluded.updated_at",
                 (self.STATE_VERSION, payload, now),
+            )
+
+    def record_quote(self, mint: str, quote: QuotePreview) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO quote_observations(mint,provider,input_amount,output_amount,"
+                "price_impact_pct,route_labels,observed_at) VALUES(?,?,?,?,?,?,?)",
+                (mint, quote.provider, str(quote.input_amount), str(quote.output_amount),
+                 str(quote.price_impact_pct), " | ".join(quote.route_labels),
+                 quote.received_at.isoformat()),
             )
 
     def record_observations(self, pairs: list[MarketPair]) -> None:
@@ -145,6 +163,7 @@ class Journal:
         observation = self.db.execute(
             "SELECT COUNT(*),MAX(observed_at),COUNT(DISTINCT mint) FROM market_observations"
         ).fetchone()
+        quote_count = self.db.execute("SELECT COUNT(*) FROM quote_observations").fetchone()[0]
         return {
             "mode": "paper",
             "account_state": state,
@@ -162,6 +181,7 @@ class Journal:
                 "observations": observation[0] if observation else 0,
                 "last_observation_at": observation[1] if observation else None,
                 "unique_mints": observation[2] if observation else 0,
+                "quotes": quote_count,
             },
         }
 

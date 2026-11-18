@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -31,12 +33,12 @@ class QuotePreview:
 
 
 class JupiterQuoteClient:
-    """Read-only quote adapter. No taker is supplied; no transaction is requested."""
+    """Read-only Jupiter quote adapter. It never requests or submits a transaction."""
 
     BASE = "https://api.jup.ag/swap/v2/order"
 
     def __init__(self, api_key: str | None = None, client: httpx.Client | None = None,
-                 timeout: float = 12.0) -> None:
+                 timeout: float = 12.0, sleeper=time.sleep, clock=time.monotonic) -> None:
         headers = {"Accept": "application/json", "User-Agent": "solana-autonomous-agent/0.2"}
         if api_key:
             headers["x-api-key"] = api_key
@@ -44,6 +46,19 @@ class JupiterQuoteClient:
         self._owns_client = client is None
         self.http = ResilientHttp(self.client, max_attempts=2, base_backoff_seconds=0.5,
                                   max_backoff_seconds=2.0)
+        self._minimum_interval = 0.2 if api_key else 2.0
+        self._sleeper = sleeper
+        self._clock = clock
+        self._last_request = 0.0
+        self._pace_lock = threading.Lock()
+
+    def _pace(self) -> None:
+        with self._pace_lock:
+            now = self._clock()
+            delay = self._minimum_interval - (now - self._last_request)
+            if delay > 0:
+                self._sleeper(delay)
+            self._last_request = self._clock()
 
     def close(self) -> None:
         if self._owns_client:
@@ -55,11 +70,11 @@ class JupiterQuoteClient:
             raise ValueError("output mint must be a non-USDC token mint")
         if not amount_usd.is_finite() or amount_usd <= 0:
             raise ValueError("quote notional must be finite and positive")
-        # USDC has six decimals. Omitting taker makes this a quote-only request.
         amount = int((amount_usd * Decimal("1000000")).to_integral_value())
         if amount <= 0:
             raise ValueError("quote notional is below one USDC micro-unit")
         try:
+            self._pace()
             payload = self.http.get_json(self.BASE, params={
                 "inputMint": USDC_MINT,
                 "outputMint": output_mint,
@@ -72,12 +87,18 @@ class JupiterQuoteClient:
         try:
             in_amount = int(payload["inAmount"])
             out_amount = int(payload["outAmount"])
-            impact = Decimal(str(payload.get("priceImpactPct", "0")))
+            if "priceImpactPct" in payload:
+                impact = Decimal(str(payload["priceImpactPct"]))
+            elif "priceImpact" in payload:
+                # Swap V2 documents priceImpact as a fractional value, not percent.
+                impact = Decimal(str(payload["priceImpact"])) * Decimal("100")
+            else:
+                raise ValueError("quote did not include price impact")
         except (KeyError, ValueError, TypeError, InvalidOperation) as exc:
-            raise QuoteUnavailable("Jupiter returned an invalid quote") from exc
+            raise QuoteUnavailable("Jupiter returned an incomplete or invalid quote") from exc
         if in_amount <= 0 or out_amount <= 0 or not impact.is_finite() or impact < 0:
             raise QuoteUnavailable("Jupiter quote failed numeric validation")
-        if impact > max_price_impact_pct:
+        if not max_price_impact_pct.is_finite() or impact > max_price_impact_pct:
             raise QuoteUnavailable(f"price impact {impact}% exceeds configured limit")
         labels: list[str] = []
         route_plan = payload.get("routePlan", [])
@@ -87,16 +108,19 @@ class JupiterQuoteClient:
                     info = route.get("swapInfo") or {}
                     if isinstance(info, dict) and info.get("label"):
                         labels.append(str(info["label"]))
+                    elif route.get("router"):
+                        labels.append(str(route["router"]))
         return QuotePreview(USDC_MINT, output_mint, in_amount, out_amount,
                             impact, tuple(labels), datetime.now(timezone.utc))
 
 
 class GeckoTerminalVerifier:
-    """Independent read-only price cross-check using GeckoTerminal's public API."""
+    """Independent read-only price cross-check, paced below the public API limit."""
 
     BASE = "https://api.geckoterminal.com/api/v2"
 
-    def __init__(self, client: httpx.Client | None = None, timeout: float = 12.0) -> None:
+    def __init__(self, client: httpx.Client | None = None, timeout: float = 12.0,
+                 sleeper=time.sleep, clock=time.monotonic) -> None:
         self.client = client or httpx.Client(timeout=timeout, headers={
             "Accept": "application/json;version=20230302",
             "User-Agent": "solana-autonomous-agent/0.2",
@@ -104,12 +128,21 @@ class GeckoTerminalVerifier:
         self._owns_client = client is None
         self.http = ResilientHttp(self.client, max_attempts=2, base_backoff_seconds=1.0,
                                   max_backoff_seconds=3.0)
+        self._sleeper = sleeper
+        self._clock = clock
+        self._last_request = 0.0
+        self._lock = threading.Lock()
 
     def close(self) -> None:
         if self._owns_client:
             self.client.close()
 
     def price_usd(self, mint: str) -> Decimal:
+        with self._lock:
+            delay = 6.0 - (self._clock() - self._last_request)
+            if delay > 0:
+                self._sleeper(delay)
+            self._last_request = self._clock()
         payload: Any = self.http.get_json(
             f"{self.BASE}/networks/solana/tokens/{mint}/pools",
             params={"page": "1"},
