@@ -26,6 +26,7 @@ class PaperBroker:
     def export_state(self) -> dict[str, Any]:
         self._roll_daily_pnl()
         return {
+            "starting_balance": str(self.settings.starting_balance),
             "cash": str(self.cash), "realized_pnl": str(self.realized_pnl),
             "daily_realized_pnl": str(self.daily_realized_pnl),
             "daily_pnl_date": self.daily_pnl_date,

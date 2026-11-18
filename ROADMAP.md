@@ -41,7 +41,7 @@
 - [x] Research output cannot modify strategy or bypass deterministic risk controls
 
 ## Milestone 4 — Dashboard and operations
-- [x] Read-only dashboard for account health, positions, decisions, trades, and equity history
+- [x] Read-only dashboard for account health, positions, decisions, trades, equity history, and fresh-mark total P&L
 - [x] Per-provider request, retry, success/failure, average-latency, last-error, and circuit-state dashboard panel
 - [ ] Stale-price and per-reason reject-rate panels
 - [x] Equity history and ledger-backed cash/P&L snapshots

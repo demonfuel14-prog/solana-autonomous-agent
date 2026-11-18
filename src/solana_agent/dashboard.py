@@ -28,6 +28,7 @@ canvas{width:100%;height:190px;display:block}
 <div class="grid">
 <div class="card"><div class="k">Cash</div><div class="v" id="cash">—</div></div>
 <div class="card"><div class="k">Equity</div><div class="v" id="equity">—</div></div>
+<div class="card"><div class="k">Total P&amp;L</div><div class="v" id="total-pnl">—</div></div>
 <div class="card"><div class="k">Realized P&amp;L</div><div class="v" id="realized">—</div></div>
 <div class="card"><div class="k">Daily P&amp;L</div><div class="v" id="daily">—</div></div>
 <div class="card"><div class="k">Open positions</div><div class="v" id="positions-count">—</div></div>
@@ -62,6 +63,9 @@ async function refresh(){try{
  document.getElementById('status').textContent='PAPER MODE · LIVE EXECUTION DISABLED';
  document.getElementById('cash').textContent=fmt(a.cash);
  document.getElementById('equity').textContent=a.equity===null||a.equity===undefined?'Unavailable':fmt(a.equity);
+ const total=document.getElementById('total-pnl');
+ if(a.equity===null||a.equity===undefined||a.starting_balance===undefined){total.textContent='Unavailable';total.className='v muted';}
+ else {const net=Number(a.equity)-Number(a.starting_balance);total.textContent=fmt(net);total.className='v '+(net>=0?'positive':'negative');}
  const pnl=document.getElementById('realized');pnl.textContent=fmt(a.realized_pnl);pnl.className='v '+(Number(a.realized_pnl||0)>=0?'positive':'negative');
  const daily=document.getElementById('daily');daily.textContent=fmt(a.daily_realized_pnl);daily.className='v '+(Number(a.daily_realized_pnl||0)>=0?'positive':'negative');
  const positions=a.positions||[];document.getElementById('positions-count').textContent=positions.length;

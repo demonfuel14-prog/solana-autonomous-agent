@@ -24,6 +24,8 @@ class TradingEngine:
             self.journal.save_account_state(self.broker.export_state())
         else:
             self.broker.restore_state(persisted)
+            # Upgrade older checkpoints with current account metadata on startup.
+            self.journal.save_account_state(self.broker.export_state())
 
     def _fresh_price(self, pair: MarketPair, now: datetime) -> bool:
         age = (now - pair.observed_at).total_seconds()

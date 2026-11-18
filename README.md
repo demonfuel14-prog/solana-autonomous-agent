@@ -57,7 +57,7 @@ Run one scan with `solana-agent --once`. To serve only the dashboard in a separa
 - This is not a trained neural network or an autonomous model promotion system. Automated deployment, drift rollback, and statistically robust multi-regime qualification remain future gates.
 
 ### 6. Dashboard and operations
-- Read-only local dashboard for cash, equity (only with fresh marks), realized/daily P&L, positions, account equity history, trades, scored decisions, and per-provider request/retry/latency/circuit telemetry.
+- Read-only local dashboard for cash, equity (only with fresh marks), total P&L including fresh open-position marks, realized/daily P&L, positions, account equity history, trades, scored decisions, and per-provider request/retry/latency/circuit telemetry.
 - Dashboard binds to loopback only by default and rejects public-interface binding.
 - CI checks Python 3.11–3.13, lint, compile, automated tests, and coverage reporting.
 

@@ -44,6 +44,8 @@ def test_dashboard_serves_read_only_status_and_rejects_unknown_route(tmp_path):
             assert payload["mode"] == "paper"
             assert payload["account_state"]["cash"] == "100"
             assert payload["account_state"]["equity"] == "100"
+            assert payload["account_state"]["starting_balance"] == "100"
+            assert "Total P&amp;L" in page.text
             assert payload["provider_health"][0]["provider"] == "dexscreener"
             assert payload["provider_health"][0]["retries"] == 1
             assert client.get(base + "/bad").status_code == 404
